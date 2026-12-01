@@ -43,7 +43,7 @@ Keep the database password and both Redash secrets when updating the deployment.
 This SDL is designed for fresh installations. To move an existing deployment from the previous Redash 26 and PostgreSQL 16.10 template, plan a separate database migration and retain the existing Redash encryption key so stored data source credentials remain readable.
 
 ### Tutorials
-[Redash YouTube channel](https://www.youtube.com/@redash1361/videos) demonstrating how to get started with queries and visualization (in Example used Redash v10).
+[Redash YouTube channel](https://www.youtube.com/@redash1361/videos) demonstrating how to get started with queries and visualization (in example used Redash v10).
 
 ### Example Queries
 
