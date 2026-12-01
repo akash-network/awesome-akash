@@ -1,262 +1,271 @@
 ---
 version: "2.0"
-services:
 
+# Fresh installation. Replace all three CHANGE_ME values before deployment.
+# Generate a separate value for each with: openssl rand -hex 32
+# Use the same database password in POSTGRES_PASSWORD and REDASH_DATABASE_URL.
+# Keep the password and both Redash secrets when updating the deployment.
+services:
   postgres:
-    image: postgres:9.6-alpine
-    volumes:
-      - /opt/redash/postgres-data:/var/lib/postgresql/data
-    restart: always
+    image: postgres:16.10-alpine
+    env:
+      - POSTGRES_DB=redash
+      - POSTGRES_USER=redash
+      - POSTGRES_PASSWORD=CHANGE_ME_DB_PASSWORD # set database password
+      - PGDATA=/var/lib/postgresql/data/pgdata
     expose:
       - port: 5432
-        as: 5432
         to:
-          - global: false
           - service: redash
-          - service: scheduled-worker
-    env:
-      - POSTGRES_HOST_AUTH_METHOD=trust
+          - service: scheduler
+          - service: worker
     params:
       storage:
         postgres-db:
-          mount: /var/lib/postgres
+          mount: /var/lib/postgresql/data
           readOnly: false
-  
-  scheduler:
-    image: redash/redash:10.0.0.b50363
-    expose: []
-    command:
-      - /app/bin/docker-entrypoint
-    args:
-      - scheduler
-    env:
-      - PYTHONUNBUFFERED=0
-      - REDASH_LOG_LEVEL=INFO
-      - REDASH_REDIS_URL=redis://redis:6379/0
-      - POSTGRES_PASSWORD=password123
-      - REDASH_COOKIE_SECRET=redash-selfhosted
-      - REDASH_SECRET_KEY=redash-selfhosted
-      - REDASH_DATABASE_URL=postgresql://postgres:password123@postgres/postgres
-      
-  worker:
-    image: redash/redash:10.0.0.b50363
-    expose: []
-    command:
-      - /app/bin/docker-entrypoint
-    args:
-      - worker
-    env:
-      - PYTHONUNBUFFERED=0
-      - REDASH_LOG_LEVEL=INFO
-      - REDASH_REDIS_URL=redis://redis:6379/0
-      - POSTGRES_PASSWORD=password123
-      - REDASH_COOKIE_SECRET=redash-selfhosted
-      - REDASH_SECRET_KEY=redash-selfhosted
-      - REDASH_DATABASE_URL=postgresql://postgres:password123@postgres/postgres
-      - QUEUES="periodic emails default"
-
-
-# build db and server manually 
-# in redash shell...
-# bin/docker-entrypoint create_db
-# bin/docker-entrypoint server
-  redash:
-    image: redash/redash:10.0.0.b50363
-    depends_on:
-      - postgres
-      - redis
-    expose:
-      - port: 5000
-        to:
-          - service: nginx
-      - port: 5678
-        as: 5678
-        to:
-          - global: false
-          - service: scheduler
-          - service: scheduled-worker
-    command:
-      - "bash"
-      - "-c"
-    args:
-      - 'while true; do sleep 30; done;'
-    env:
-      - PYTHONUNBUFFERED=0
-      - REDASH_LOG_LEVEL=INFO
-      - REDASH_REDIS_URL=redis://redis:6379/0
-      - POSTGRES_PASSWORD=password123
-      - REDASH_COOKIE_SECRET=redash-selfhosted
-      - REDASH_SECRET_KEY=redash-selfhosted
-      - REDASH_DATABASE_URL=postgresql://postgres:password123@postgres/postgres
-
-  scheduled-worker:
-    image: redash/redash:10.0.0.b50363
-    expose: []
-    command:
-      - /app/bin/docker-entrypoint
-    args:
-      - worker
-    env:
-      - PYTHONUNBUFFERED=0
-      - REDASH_LOG_LEVEL=INFO
-      - REDASH_REDIS_URL=redis://redis:6379/0
-      - POSTGRES_PASSWORD=password123
-      - REDASH_COOKIE_SECRET=redash-selfhosted
-      - REDASH_SECRET_KEY=redash-selfhosted
-      - REDASH_DATABASE_URL=postgresql://postgres:password123@postgres/postgres
-      - QUEUES=scheduled_queries,schemas
-
-  redash-adhoc:
-    image: redash/redash:10.0.0.b50363
-    expose: []
-    command:
-      - /app/bin/docker-entrypoint
-    args:
-      - worker
-    env:
-      - PYTHONUNBUFFERED=0
-      - REDASH_LOG_LEVEL=INFO
-      - REDASH_REDIS_URL=redis://redis:6379/0
-      - POSTGRES_PASSWORD=password123
-      - REDASH_COOKIE_SECRET=redash-selfhosted
-      - REDASH_SECRET_KEY=redash-selfhosted
-      - REDASH_DATABASE_URL=postgresql://postgres:password123@postgres/postgres
-      - QUEUES=queries
 
   redis:
-    image: redis:5.0-alpine
+    image: redis:7.4.5-alpine
     expose:
       - port: 6379
-        as: 6379
         to:
-          - global: false
           - service: redash
-          - service: scheduled-worker
-    restart: always
+          - service: scheduler
+          - service: worker
 
-  nginx:
-    image: redash/nginx:latest
-    depends_on:
-      - redash
-    links:
-      - redash:redash
-    restart: always
+  redash:
+    image: redash/redash:26.9.0
+    env:
+      - REDASH_DATABASE_URL=postgresql://redash:CHANGE_ME_DB_PASSWORD@postgres:5432/redash # set database password
+      - REDASH_REDIS_URL=redis://redis:6379/0
+      - REDASH_COOKIE_SECRET=CHANGE_ME_COOKIE_SECRET # set COOKIE_SECRET
+      - REDASH_SECRET_KEY=CHANGE_ME_SECRET_KEY # set SECRET_KEY
+      - REDASH_WEB_WORKERS=2
+      - REDASH_GUNICORN_BIND=0.0.0.0:5000
     expose:
-      - port: 80
+      - port: 5000
         as: 80
-        accept:
-          - "akashdash.xyz"
         to:
           - global: true
-            ip: "redashten"
+    command:
+      - /bin/bash
+      - -ec
+    args:
+      - |
+        cd /app
+        python - <<'PY'
+        import os
+        import subprocess
+        import time
 
-endpoints:
-  redashten:
-    kind: ip
+        import psycopg2
+        from redis import Redis
+        from redis.exceptions import RedisError
 
-          
+        database_url = os.environ["REDASH_DATABASE_URL"]
+        redis_url = os.environ["REDASH_REDIS_URL"]
+        secrets = (database_url, os.environ["REDASH_COOKIE_SECRET"], os.environ["REDASH_SECRET_KEY"])
+        if any("CHANGE_ME_" in value for value in secrets):
+            raise SystemExit("Set the database password and both Redash secrets in the SDL")
+
+        for attempt in range(60):
+            try:
+                Redis.from_url(redis_url, socket_connect_timeout=3, socket_timeout=3).ping()
+                with psycopg2.connect(database_url, connect_timeout=3) as connection:
+                    with connection.cursor() as cursor:
+                        cursor.execute("SELECT to_regclass('public.alembic_version')")
+                        schema_ready = cursor.fetchone()[0] is not None
+                connection.close()
+                break
+            except (psycopg2.OperationalError, RedisError):
+                pass
+            time.sleep(2)
+        else:
+            raise SystemExit("Timed out waiting for PostgreSQL, Redis or the Redash schema")
+
+        if not schema_ready:
+            subprocess.run(["/app/bin/docker-entrypoint", "create_db"], check=True)
+            with psycopg2.connect(database_url, connect_timeout=3) as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT to_regclass('public.alembic_version')")
+                    if cursor.fetchone()[0] is None:
+                        raise SystemExit("Redash schema was not initialized")
+            connection.close()
+        PY
+        exec /app/bin/docker-entrypoint server
+
+  scheduler:
+    image: redash/redash:26.9.0
+    env:
+      - REDASH_DATABASE_URL=postgresql://redash:CHANGE_ME_DB_PASSWORD@postgres:5432/redash # set database password
+      - REDASH_REDIS_URL=redis://redis:6379/0
+      - REDASH_COOKIE_SECRET=CHANGE_ME_COOKIE_SECRET # set COOKIE_SECRET
+      - REDASH_SECRET_KEY=CHANGE_ME_SECRET_KEY # set SECRET_KEY
+    command:
+      - /bin/bash
+      - -ec
+    args:
+      - |
+        cd /app
+        python - <<'PY'
+        import os
+        import subprocess
+        import time
+
+        import psycopg2
+        from redis import Redis
+        from redis.exceptions import RedisError
+
+        database_url = os.environ["REDASH_DATABASE_URL"]
+        redis_url = os.environ["REDASH_REDIS_URL"]
+        secrets = (database_url, os.environ["REDASH_COOKIE_SECRET"], os.environ["REDASH_SECRET_KEY"])
+        if any("CHANGE_ME_" in value for value in secrets):
+            raise SystemExit("Set the database password and both Redash secrets in the SDL")
+
+        for attempt in range(60):
+            try:
+                Redis.from_url(redis_url, socket_connect_timeout=3, socket_timeout=3).ping()
+                with psycopg2.connect(database_url, connect_timeout=3) as connection:
+                    with connection.cursor() as cursor:
+                        cursor.execute("SELECT to_regclass('public.alembic_version')")
+                        schema_ready = cursor.fetchone()[0] is not None
+                connection.close()
+                if schema_ready:
+                    break
+            except (psycopg2.OperationalError, RedisError):
+                pass
+            time.sleep(2)
+        else:
+            raise SystemExit("Timed out waiting for PostgreSQL, Redis or the Redash schema")
+        PY
+        exec /app/bin/docker-entrypoint scheduler
+
+  worker:
+    image: redash/redash:26.9.0
+    env:
+      - REDASH_DATABASE_URL=postgresql://redash:CHANGE_ME_DB_PASSWORD@postgres:5432/redash # set database password
+      - REDASH_REDIS_URL=redis://redis:6379/0
+      - REDASH_COOKIE_SECRET=CHANGE_ME_COOKIE_SECRET # set COOKIE_SECRET
+      - REDASH_SECRET_KEY=CHANGE_ME_SECRET_KEY # set SECRET_KEY
+      - WORKERS_COUNT=2
+    command:
+      - /bin/bash
+      - -ec
+    args:
+      - |
+        cd /app
+        python - <<'PY'
+        import os
+        import subprocess
+        import time
+
+        import psycopg2
+        from redis import Redis
+        from redis.exceptions import RedisError
+
+        database_url = os.environ["REDASH_DATABASE_URL"]
+        redis_url = os.environ["REDASH_REDIS_URL"]
+        secrets = (database_url, os.environ["REDASH_COOKIE_SECRET"], os.environ["REDASH_SECRET_KEY"])
+        if any("CHANGE_ME_" in value for value in secrets):
+            raise SystemExit("Set the database password and both Redash secrets in the SDL")
+
+        for attempt in range(60):
+            try:
+                Redis.from_url(redis_url, socket_connect_timeout=3, socket_timeout=3).ping()
+                with psycopg2.connect(database_url, connect_timeout=3) as connection:
+                    with connection.cursor() as cursor:
+                        cursor.execute("SELECT to_regclass('public.alembic_version')")
+                        schema_ready = cursor.fetchone()[0] is not None
+                connection.close()
+                if schema_ready:
+                    break
+            except (psycopg2.OperationalError, RedisError):
+                pass
+            time.sleep(2)
+        else:
+            raise SystemExit("Timed out waiting for PostgreSQL, Redis or the Redash schema")
+        PY
+        exec /app/bin/docker-entrypoint worker
+
 profiles:
   compute:
     postgres:
       resources:
         cpu:
-          units: 4
+          units: 1
         memory:
-          size: 4Gi
+          size: 1Gi
         storage:
-          - size: 5Gi
+          - size: 2Gi
           - name: postgres-db
-            size: 5Gi
+            size: 10Gi
             attributes:
               persistent: true
-              class: beta1
-    scheduler:
+              class: beta3
+    redis:
       resources:
         cpu:
-          units: 4
+          units: 0.5
         memory:
-          size: 4Gi
-        storage:
-          - size: 1Gi
-    worker:
-      resources:
-        cpu:
-          units: 4
-        memory:
-          size: 4Gi
+          size: 512Mi
         storage:
           - size: 1Gi
     redash:
       resources:
         cpu:
-          units: 4
-        memory:
-          size: 4Gi
-        storage:
-          - size: 5Gi
-    scheduled-worker:
-      resources:
-        cpu:
-          units: 4
-        memory:
-          size: 4Gi
-        storage:
-          - size: 1Gi
-    redash-adhoc:
-      resources:
-        cpu:
-          units: 4
-        memory:
-          size: 4Gi
-        storage:
-          - size: 1Gi
-    redis:
-      resources:
-        cpu:
-          units: 2
+          units: 1
         memory:
           size: 2Gi
         storage:
-          - size: 2Gi
-    nginx:
+          - size: 3Gi
+    scheduler:
       resources:
         cpu:
-          units: 2
+          units: 0.5
+        memory:
+          size: 1Gi
+        storage:
+          - size: 3Gi
+    worker:
+      resources:
+        cpu:
+          units: 1
         memory:
           size: 2Gi
         storage:
-          - size: 2Gi
+          - size: 3Gi
   placement:
     akash:
       pricing:
         postgres:
           denom: uact
-          amount: 10000
-        scheduler:
-          denom: uact
-          amount: 10000
-        worker:
-          denom: uact
-          amount: 10000
-        redash:
-          denom: uact
-          amount: 10000      
-        scheduled-worker:
-          denom: uact
-          amount: 10000
-        redash-adhoc:
-          denom: uact
-          amount: 10000
+          amount: 3000
         redis:
           denom: uact
-          amount: 10000
-        nginx:
+          amount: 1000
+        redash:
           denom: uact
-          amount: 10000
+          amount: 3000
+        scheduler:
+          denom: uact
+          amount: 2000
+        worker:
+          denom: uact
+          amount: 3000
+
 deployment:
   postgres:
     akash:
       profile: postgres
+      count: 1
+  redis:
+    akash:
+      profile: redis
+      count: 1
+  redash:
+    akash:
+      profile: redash
       count: 1
   scheduler:
     akash:
@@ -265,24 +274,4 @@ deployment:
   worker:
     akash:
       profile: worker
-      count: 1
-  redash:
-    akash:
-      profile: redash
-      count: 1
-  scheduled-worker:
-    akash:
-      profile: scheduled-worker
-      count: 1
-  redash-adhoc:
-    akash:
-      profile: redash-adhoc
-      count: 1
-  redis:
-    akash:
-      profile: redis
-      count: 1
-  nginx:
-    akash:
-      profile: nginx
       count: 1
