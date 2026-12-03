@@ -1,0 +1,216 @@
+---
+# Proof Bot: Lean 4 theorem-proving agent on Akash
+# One engine, two modes (assurance / bulk). See README.md and github.com/cmcclellan79/proofbot.
+#
+#   api ──► db ◄── worker ──► prover (GPU)
+#                     └─────► lean (CPU, Kimina Lean Server)
+#
+# Only `api` is public. Everything else is reachable only by the services that need it.
+version: "2.0"
+
+services:
+  # ── Public API: submit jobs, read status, download proofs ──
+  api:
+    image: ghcr.io/cmcclellan79/proofbot-orchestrator:0.1.1   # source: github.com/cmcclellan79/proofbot
+    env:
+      - DATABASE_URL=postgresql://proofbot:CHANGE_ME_DB@db:5432/proofbot
+      - API_TOKEN=CHANGE_ME_API                           # API refuses to start without it
+      - ASSURANCE_MAX_ATTEMPTS=256
+      - ASSURANCE_TIMEOUT_S=1800
+      - BULK_MAX_ATTEMPTS=16
+      - BULK_TIMEOUT_S=120
+    expose:
+      - port: 8000
+        as: 80
+        to:
+          - global: true
+    depends_on:
+      - db
+
+  # ── Workers: run the proof loop. Same image, different command. ──
+  worker:
+    image: ghcr.io/cmcclellan79/proofbot-orchestrator:0.1.1
+    command:
+      - python
+      - -m
+      - proofbot.worker
+    env:
+      - DATABASE_URL=postgresql://proofbot:CHANGE_ME_DB@db:5432/proofbot
+      - PROVER_URL=http://prover:8000/v1
+      - PROVER_MODEL=deepseek-ai/DeepSeek-Prover-V2-7B
+      - PROVER_PROMPT_STYLE=deepseek                      # kimina for Kimina-Prover (72B variant: see the source repo)
+      - LEAN_URL=http://lean:8000
+      - LEAN_API_KEY=CHANGE_ME_LEAN
+      - WORKER_CONCURRENCY=8                              # jobs per replica at once
+      - RESTART_EVERY=4                                   # fresh attempt every N tries
+      - CHECK_TIMEOUT_S=60
+    depends_on:
+      - db
+      - prover
+      - lean
+
+  # ── Prover: open-weight Lean prover model served by vLLM on GPU ──
+  prover:
+    image: vllm/vllm-openai:latest                        # pin a specific tag before production
+    args:
+      - --model
+      - deepseek-ai/DeepSeek-Prover-V2-7B
+      - --max-model-len
+      - "16384"
+      - --gpu-memory-utilization
+      - "0.90"
+      - --download-dir
+      - /models
+    env:
+      - HF_HOME=/models
+    expose:
+      - port: 8000
+        as: 8000
+        to:
+          - service: worker
+    params:
+      storage:
+        models:
+          mount: /models                                  # weights survive restarts
+          readOnly: false
+
+  # ── Lean checker: Lean 4 + Mathlib REPL pool (Kimina Lean Server) ──
+  lean:
+    image: ghcr.io/cmcclellan79/proofbot-lean:0.1.1           # source: github.com/cmcclellan79/proofbot
+    env:
+      - LEAN_SERVER_API_KEY=CHANGE_ME_LEAN
+      - LEAN_SERVER_MAX_REPLS=3                           # parallel Lean processes per replica
+      - LEAN_SERVER_MAX_REPL_MEM=5G                       # each holds Mathlib in memory
+      - LEAN_SERVER_ENVIRONMENT=prod
+    expose:
+      - port: 8000
+        as: 8000
+        to:
+          - service: worker
+
+  # ── Store: job queue, attempts, verified proofs ──
+  db:
+    image: postgres:16
+    env:
+      - POSTGRES_USER=proofbot
+      - POSTGRES_PASSWORD=CHANGE_ME_DB
+      - POSTGRES_DB=proofbot
+      - PGDATA=/var/lib/postgresql/data/pgdata
+    expose:
+      - port: 5432
+        as: 5432
+        to:
+          - service: api
+          - service: worker
+    params:
+      storage:
+        pgdata:
+          mount: /var/lib/postgresql/data
+          readOnly: false
+
+profiles:
+  compute:
+    api:
+      resources:
+        cpu:
+          units: 1
+        memory:
+          size: 1Gi
+        storage:
+          - size: 2Gi
+
+    worker:
+      resources:
+        cpu:
+          units: 1                                        # mostly waiting on prover and Lean
+        memory:
+          size: 2Gi
+        storage:
+          - size: 2Gi
+
+    prover:
+      resources:
+        cpu:
+          units: 8
+        memory:
+          size: 32Gi
+        storage:
+          - size: 10Gi
+          - name: models
+            size: 60Gi
+            attributes:
+              persistent: true
+              class: beta3
+        gpu:
+          units: 1
+          attributes:
+            vendor:
+              nvidia:
+                - model: rtx4090
+                - model: l40s
+                - model: a100
+                - model: h100
+
+    lean:
+      resources:
+        cpu:
+          units: 4                                        # proof checking is CPU-bound
+        memory:
+          size: 20Gi                                      # 3 REPLs x 5G + headroom
+        storage:
+          - size: 20Gi
+
+    db:
+      resources:
+        cpu:
+          units: 1
+        memory:
+          size: 2Gi
+        storage:
+          - size: 1Gi
+          - name: pgdata
+            size: 20Gi
+            attributes:
+              persistent: true
+              class: beta3
+
+  placement:
+    akash:
+      pricing:                                            # max bid per block: placeholders, tune to market
+        api:
+          denom: uact
+          amount: 5000
+        worker:
+          denom: uact
+          amount: 5000
+        prover:
+          denom: uact
+          amount: 100000
+        lean:
+          denom: uact
+          amount: 20000
+        db:
+          denom: uact
+          amount: 10000
+
+deployment:
+  api:
+    akash:
+      profile: api
+      count: 1
+  worker:
+    akash:
+      profile: worker
+      count: 1                                            # bulk: 2-4
+  prover:
+    akash:
+      profile: prover
+      count: 1                                            # bulk: add GPUs when prover is the bottleneck
+  lean:
+    akash:
+      profile: lean
+      count: 1                                            # bulk: 4-8
+  db:
+    akash:
+      profile: db
+      count: 1
