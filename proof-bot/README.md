@@ -1,4 +1,9 @@
-<p align="center"> <a href="https://console.akash.network/new-deployment?templateId=akash-network-awesome-akash-proof-bot"> <img src="https://img.shields.io/badge/Deploy%20on-Akash-red?style=for-the-badge" alt="Deploy on Akash"> </a> </p> <p align="center"> <a href="https://github.com/cmcclellan79/proofbot"><img src="https://img.shields.io/badge/GitHub-proofbot-black?logo=github" alt="GitHub"></a> <a href="https://huggingface.co/deepseek-ai/DeepSeek-Prover-V2-7B"><img src="https://img.shields.io/badge/Model-DeepSeek--Prover--V2--7B-yellow?logo=huggingface" alt="Model"></a> <a href="https://lean-lang.org"><img src="https://img.shields.io/badge/Lean-4-blue" alt="Lean 4"></a> <a href="https://github.com/cmcclellan79/proofbot/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT"></a> </p> <p align="center"><b>A theorem-proving agent whose answers are checked by the Lean kernel, not trusted from the model.</b></p>
+<p align="center">
+  <a href="https://console.akash.network/new-deployment?templateId=akash-network-awesome-akash-proof-bot">
+    <img src="https://img.shields.io/badge/Deploy%20on-Akash-red?style=for-the-badge" alt="Deploy on Akash">
+  </a>
+</p>
+href="https://github.com/cmcclellan79/proofbot/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT"></a> </p> <p align="center"><b>A theorem-proving agent whose answers are checked by the Lean kernel, not trusted from the model.</b></p>
 1. Introduction
 
 Proof Bot takes theorem statements written in Lean 4 and searches for proofs. An open-weight prover model proposes each attempt, and the Lean kernel checks it. Every result is either verified (the kernel accepted it) or a draft (it didn't). A model can hallucinate, but a bad proof never comes back marked verified.
