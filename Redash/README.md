@@ -1,4 +1,4 @@
-# Redash V10
+# Redash V26
 
 [![Deploy on Akash](https://raw.githubusercontent.com/akash-network/console/refs/heads/main/apps/deploy-web/public/images/deploy-with-akash-btn.svg)](https://console.akash.network/new-deployment?step=edit-deployment&templateId=akash-network-awesome-akash-Redash)
 
@@ -8,39 +8,42 @@ The original repo is here: https://github.com/getredash
 [Redash](redash.io) is an open-source data visualization and dashboarding tool that allows users to connect to various data sources, create interactive dashboards, and build visualizations to analyze data. It provides a user-friendly interface for querying, visualizing, and sharing data insights within an organization. Redash can be used to create reports, charts, graphs, and dashboards to help businesses make data-driven decisions.
 
   
-### Akash Console DeploySet Up
+## Deploy
 
-The provided deploy.yaml uses [IP leases](https://akash.network/docs/learn/core-concepts/ip-leases/) and [persistent storage](https://akash.network/docs/learn/core-concepts/persistent-storage/). Remove one or both of these features if you are not receiving bids.
+1. Open the template in Akash Console using the button above, or upload [`deploy.yaml`](deploy.yaml) as a custom SDL.
+2. Run `openssl rand -hex 32` three times to generate a separate value for each placeholder.
 
-After deploying, inside the shell of the deployment select "redash" and pass the following commands in order. 
+   | Placeholder | Purpose |
+   | --- | --- |
+   | `CHANGE_ME_DB_PASSWORD` | PostgreSQL password. Use the same value in `POSTGRES_PASSWORD` and every `REDASH_DATABASE_URL`. |
+   | `CHANGE_ME_COOKIE_SECRET` | Key used to sign Redash session cookies. |
+   | `CHANGE_ME_SECRET_KEY` | Key used to encrypt sensitive Redash settings, including data source credentials. |
 
-```
-bin/docker-entrypoint create_db
-bin/docker-entrypoint server
-```
-`create_db` creates the initial database schema required by Redash.  
-`server` is used to start the Redash web server. Redash will be available once this completes. 
+3. Replace every occurrence of each placeholder, then create the deployment and select a provider that offers persistent storage.
+4. Open the public URI for the `redash` service in Akash Console. Once Redash starts, follow the setup screen to create the initial administrator account.
 
-Expected outputs from the commands can be seen below.
+The web service initializes the database schema automatically on first startup. The scheduler and worker wait for the schema to be ready. No shell commands are needed after deployment.
 
-### Explanation of Services
+## Services
 
-**redash/redash:10.0.0.b50363** - This image is used multiple times, each service to be explained below.
+| Service | Role |
+| --- | --- |
+| `redash` | Web UI and API, exposed through Akash ingress. |
+| `scheduler` | Schedules queries and recurring jobs. |
+| `worker` | Processes jobs from the standard Redash queues. |
+| `postgres` | Stores application data on a 10 GiB persistent volume. |
+| `redis` | Provides caching and queues for background jobs. |
 
- - redash - This is the Redash web server service. It serves the Redash web application to users, handles user interactions, and manages the execution of SQL queries. 
- - scheduler - The scheduler service manages scheduled jobs within Redash. It is responsible for executing background tasks at specified intervals.
- - scheduled_worker - This service runs worker processes for handling scheduled queries and schema-related tasks.
- - adhoc_worker - This service runs worker processes, but specifically for handling ad-hoc queries.
- - worker - This service runs a general-purpose worker process. 
+PostgreSQL and Redis are available only to the Redash services inside the deployment. The template uses Akash ingress and requires no dedicated IP lease.
 
-**redis:5.0-alpine** - Redis is used as a caching and message broker system. It helps in caching frequently accessed data, managing background jobs, and facilitating real-time updates within Redash.
+## Updates and backups
 
-**redash/nginx:latest** - Nginx serves as a reverse proxy and web server for Redash. It handles HTTP requests, load balancing, SSL termination, and serves static content. Nginx directs traffic to the Redash web server and provides additional security and performance features.
+Keep the database password and both Redash secrets when updating the deployment. Back up PostgreSQL before upgrading, and keep a copy of the backup outside the deployment. Use the [Redash upgrade guide](https://redash.io/help/open-source/admin-guide/how-to-upgrade/) for releases that require schema migrations.
 
-**postgres:9.6-alpine** - PostgreSQL is used as the relational database backend for Redash. It stores various types of information, including user data, query metadata, visualization configurations, and other application-related data.
+This SDL is designed for fresh installations. To move an existing deployment from the previous Redash 26 and PostgreSQL 16.10 template, plan a separate database migration and retain the existing Redash encryption key so stored data source credentials remain readable.
 
 ### Tutorials
-[Redash YouTube channel](https://www.youtube.com/@redash1361/videos) demonstrating how to get started with queries and visualization.
+[Redash YouTube channel](https://www.youtube.com/@redash1361/videos) demonstrating how to get started with queries and visualization (in example used Redash v10).
 
 ### Example Queries
 
