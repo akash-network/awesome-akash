@@ -24,8 +24,7 @@ services:
         as: 80
         to:
           - global: true
-    depends_on:
-      - db
+   
 
   # ── Workers: run the proof loop. Same image, different command. ──
   worker:
@@ -44,10 +43,7 @@ services:
       - WORKER_CONCURRENCY=8                              # jobs per replica at once
       - RESTART_EVERY=4                                   # fresh attempt every N tries
       - CHECK_TIMEOUT_S=60
-    depends_on:
-      - db
-      - prover
-      - lean
+ 
 
   # ── Prover: open-weight Lean prover model served by vLLM on GPU ──
   prover:
