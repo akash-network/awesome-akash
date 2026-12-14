@@ -1,26 +1,31 @@
 ---
 version: "2.0"
 services:
-  web:
-    image: itzg/minecraft-server
+  minecraft:
+    image: itzg/minecraft-server:2026.11.1-java25
     expose:
       - port: 25565
         as: 25565
-        
         to:
           - global: true
-      - port: 3333
-        as: 3333
-        to:
-          - global: true
-           
     env:
-      - FORCE_REDOWNLOAD=true
-      - EULA=TRUE
-      - SERVER_NAME=Yourservername
+      - EULA=TRUE                      # by deploying you accept the Minecraft EULA
+      - TYPE=PAPER
+      - VERSION=LATEST                 # or pin e.g. VERSION=26.2 for a fixed game version
+      - MOTD=Akash Minecraft Server
       - MEMORY=4G
+      - USE_AIKAR_FLAGS=true
       - MAX_PLAYERS=10
-      
+      - VIEW_DISTANCE=10
+      - SIMULATION_DISTANCE=8
+      - DIFFICULTY=normal
+      - ONLINE_MODE=TRUE
+      - ENABLE_WHITELIST=TRUE          # starts locked; add players after deploy (see below)
+      # Optional: real Minecraft usernames only - the deploy fails if a name doesn't exist
+      # - WHITELIST=name1,name2
+      # - OPS=name1
+      - RCON_PASSWORD=change-me-please
+      - TZ=UTC
     params:
       storage:
         data:
@@ -28,32 +33,32 @@ services:
           readOnly: false
 profiles:
   compute:
-    web:
+    minecraft:
       resources:
         cpu:
-          units: 2
+          units: 3
         memory:
-          size: 5Gi
+          size: 6Gi
         storage:
-          - size: 5Gi
+          - size: 2Gi
           - name: data
-            size: 5Gi
+            size: 10Gi
             attributes:
               persistent: true
               class: beta3
   placement:
     akash:
       pricing:
-        web:
+        minecraft:
           denom: uact
-          amount: 10000
-      signedBy:
-        anyOf:
-          - akash1365yvmc4s7awdyj3n2sav7xfx76adc6dnmlx63
+          amount: 1000
+     # signedBy:
+     #   anyOf:
+     #     - akash1365yvmc4s7awdyj3n2sav7xfx76adc6dnmlx63
       attributes:
         host: akash
 deployment:
-  web:
+  minecraft:
     akash:
-      profile: web
+      profile: minecraft
       count: 1
