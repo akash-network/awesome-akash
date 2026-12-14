@@ -1,0 +1,252 @@
+---
+# Chatwoot on Akash Network, with Captain AI features routed to AkashML
+#
+# Services
+#   chatwoot   - official chatwoot/chatwoot image; runs the Rails web server AND the
+#                Sidekiq worker in one container so they share the local /app/storage
+#                volume (Akash volumes can't be shared between services)
+#   postgres   - pgvector/pgvector:pg16 (Chatwoot needs the "vector" extension)
+#   redis      - redis:7-alpine, password protected
+#   llm-proxy  - LiteLLM, maps the gpt-* model names Chatwoot hard-codes to an AkashML model
+#
+# Before deploying, replace every CHANGE_ME value:
+#   SECRET_KEY_BASE      -> openssl rand -hex 64
+#   POSTGRES_PASSWORD    -> openssl rand -hex 24   (same value in chatwoot + postgres)
+#   REDIS_PASSWORD       -> openssl rand -hex 24   (same value in chatwoot + redis)
+#   LITELLM_MASTER_KEY   -> "sk-" + openssl rand -hex 24 (same value as CAPTAIN_OPEN_AI_API_KEY)
+#   AKASHML_API_KEY      -> your key from playground.akashml.com
+#   FRONTEND_URL         -> the public URL (custom domain, or the provider URI after first deploy)
+#
+# Remove the llm-proxy service and the CAPTAIN_* vars if you don't want AI features.
+
+version: "2.0"
+
+services:
+  chatwoot:
+    image: chatwoot/chatwoot:v4.20.3
+    # rails.sh waits for Postgres, then execs the args
+    command:
+      - docker/entrypoints/rails.sh
+    args:
+      - sh
+      - -c
+      - |
+        set -e
+        echo "Preparing database (creates schema on first boot, migrates afterwards)..."
+        bundle exec rails db:chatwoot_prepare
+
+        # Captain settings live in the DB (Super Admin > Settings > Captain), not in ENV.
+        # Seed them from ENV on every boot so the SDL stays the source of truth.
+        if [ -n "$CAPTAIN_OPEN_AI_API_KEY" ] && [ -n "$CAPTAIN_OPEN_AI_ENDPOINT" ]; then
+          echo "Seeding Captain LLM settings..."
+          bundle exec rails runner '%w[CAPTAIN_OPEN_AI_API_KEY CAPTAIN_OPEN_AI_ENDPOINT].each { |k| c = InstallationConfig.find_or_initialize_by(name: k); c.value = ENV[k]; c.locked = false; c.save! }'
+        fi
+
+        # Sidekiq in the background, restarted if it ever exits
+        ( while true; do
+            bundle exec sidekiq -C config/sidekiq.yml || true
+            echo "sidekiq exited, restarting in 5s"; sleep 5
+          done ) &
+
+        # Rails in the foreground: if it dies the container exits and Akash restarts it
+        exec bundle exec rails s -p 3000 -b 0.0.0.0
+    env:
+      - RAILS_ENV=production
+      - NODE_ENV=production
+      - INSTALLATION_ENV=docker
+      - RAILS_LOG_TO_STDOUT=true
+      - LOG_LEVEL=info
+      - SECRET_KEY_BASE=CHANGE_ME
+      - FRONTEND_URL=https://chat.example.com
+      - FORCE_SSL=false
+      - ENABLE_ACCOUNT_SIGNUP=false
+      - DEFAULT_LOCALE=en
+      # Database
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_USERNAME=postgres
+      - POSTGRES_PASSWORD=CHANGE_ME
+      - POSTGRES_DATABASE=chatwoot_production
+      # Redis
+      - REDIS_URL=redis://redis:6379
+      - REDIS_PASSWORD=CHANGE_ME
+      # File storage on the persistent volume below.
+      # For S3-compatible storage instead, set ACTIVE_STORAGE_SERVICE=s3_compatible
+      # plus STORAGE_BUCKET_NAME, STORAGE_ACCESS_KEY_ID, STORAGE_SECRET_ACCESS_KEY,
+      # STORAGE_REGION, STORAGE_ENDPOINT, STORAGE_FORCE_PATH_STYLE=true
+      - ACTIVE_STORAGE_SERVICE=local
+      - SIDEKIQ_CONCURRENCY=10
+      # Captain AI -> LiteLLM proxy -> AkashML.
+      # Chatwoot appends /v1 itself, so no /v1 here.
+      - CAPTAIN_OPEN_AI_ENDPOINT=http://llm-proxy:4000
+      - CAPTAIN_OPEN_AI_API_KEY=CHANGE_ME_SAME_AS_LITELLM_MASTER_KEY
+      # Outgoing email (needed for invites and password resets). Uncomment and fill in.
+      # - MAILER_SENDER_EMAIL=Chatwoot <support@example.com>
+      # - SMTP_ADDRESS=smtp.example.com
+      # - SMTP_PORT=587
+      # - SMTP_DOMAIN=example.com
+      # - SMTP_USERNAME=CHANGE_ME
+      # - SMTP_PASSWORD=CHANGE_ME
+      # - SMTP_AUTHENTICATION=login
+      # - SMTP_ENABLE_STARTTLS_AUTO=true
+    expose:
+      - port: 3000
+        as: 80
+        # Point a CNAME for this host at the provider's ingress URI
+        accept:
+          - chat.example.com
+        to:
+          - global: true
+    params:
+      storage:
+        storage:
+          mount: /app/storage
+          readOnly: false
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    env:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=CHANGE_ME
+      - POSTGRES_DB=chatwoot_production
+      # Subdirectory avoids initdb failing on the volume's lost+found
+      - PGDATA=/var/lib/postgresql/data/pgdata
+    expose:
+      - port: 5432
+        to:
+          - service: chatwoot
+    params:
+      storage:
+        pgdata:
+          mount: /var/lib/postgresql/data
+          readOnly: false
+
+  redis:
+    image: redis:7-alpine
+    command:
+      - sh
+      - -c
+    args:
+      - exec redis-server --requirepass "$REDIS_PASSWORD" --appendonly no --save ""
+    env:
+      - REDIS_PASSWORD=CHANGE_ME
+    expose:
+      - port: 6379
+        to:
+          - service: chatwoot
+
+  llm-proxy:
+    # LiteLLM. Pin to a specific release tag for production.
+    image: ghcr.io/berriai/litellm:main-stable
+    command:
+      - sh
+      - -c
+    args:
+      - |
+        set -e
+        # Every chat model name Chatwoot can send (config/llm.yml) is aliased to AKASHML_MODEL
+        {
+          echo "model_list:"
+          for alias in gpt-6-luna gpt-6.1-terra gpt-6-sol gpt-6.1-sol gpt-5.1 gpt-5.2; do
+            echo "  - model_name: $alias"
+            echo "    litellm_params:"
+            echo "      model: openai/$AKASHML_MODEL"
+            echo "      api_base: https://api.akashml.com/v1"
+            echo "      api_key: os.environ/AKASHML_API_KEY"
+          done
+          echo "litellm_settings:"
+          echo "  drop_params: true"
+          echo "general_settings:"
+          echo "  master_key: os.environ/LITELLM_MASTER_KEY"
+        } > /tmp/litellm.yaml
+        exec litellm --config /tmp/litellm.yaml --host 0.0.0.0 --port 4000
+    env:
+      - AKASHML_API_KEY=CHANGE_ME
+      # Any chat model ID from https://api.akashml.com/v1/models
+      - AKASHML_MODEL=openai/gpt-oss-120b
+      - LITELLM_MASTER_KEY=CHANGE_ME
+    expose:
+      - port: 4000
+        to:
+          - service: chatwoot
+
+profiles:
+  compute:
+    chatwoot:
+      resources:
+        cpu:
+          units: 2
+        memory:
+          size: 4Gi
+        storage:
+          - size: 8Gi
+          - name: storage
+            size: 20Gi
+            attributes:
+              persistent: true
+              class: beta3
+    postgres:
+      resources:
+        cpu:
+          units: 1
+        memory:
+          size: 2Gi
+        storage:
+          - size: 1Gi
+          - name: pgdata
+            size: 20Gi
+            attributes:
+              persistent: true
+              class: beta3
+    redis:
+      resources:
+        cpu:
+          units: 0.5
+        memory:
+          size: 512Mi
+        storage:
+          size: 512Mi
+    llm-proxy:
+      resources:
+        cpu:
+          units: 0.5
+        memory:
+          size: 1Gi
+        storage:
+          size: 3Gi
+
+  placement:
+    akash:
+      pricing:
+        # Max bid per block in uact (1 ACT ~ $1, ~432,000 blocks/month).
+        # Providers bid below these caps.
+        chatwoot:
+          denom: uact
+          amount: 1000
+        postgres:
+          denom: uact
+          amount: 1000
+        redis:
+          denom: uact
+          amount: 1000
+        llm-proxy:
+          denom: uact
+          amount: 1000
+
+deployment:
+  chatwoot:
+    akash:
+      profile: chatwoot
+      count: 1
+  postgres:
+    akash:
+      profile: postgres
+      count: 1
+  redis:
+    akash:
+      profile: redis
+      count: 1
+  llm-proxy:
+    akash:
+      profile: llm-proxy
+      count: 1
