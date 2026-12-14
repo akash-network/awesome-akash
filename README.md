@@ -340,6 +340,7 @@ Awesome DeFi apps you can deploy on Akash
 ### Business
 
 - [Baserow](baserow)
+- [Chatwoot](Chatwoot)
 - [Odoo](odoo)
 - [Open-Project](Open-Project)
 - [OpenSEO](OpenSEO)
