@@ -1,0 +1,212 @@
+---
+# Solana mainnet-beta RPC node (Agave, non-voting) on Akash
+#
+# - Anza stopped publishing the agave-validator binary in v3.0, so on the FIRST start
+#   the container builds Agave from the official source at AGAVE_VERSION and caches
+#   the binary on the persistent volume (~7 min at 8 jobs). Restarts reuse it.
+#   Changing AGAVE_VERSION triggers a rebuild.
+# - Agave 4.x can't advertise a public IP different from the one it binds, so the
+#   node runs behind the provider's NAT: it syncs through outbound gossip/repair,
+#   and receives turbine shreds on 8002/udp once PUBLIC_TVU_ADDRESS is set.
+# - Mainnet needs a big machine: 32 vCPU at a high clock speed (2.8 GHz+ base),
+#   256 GB RAM and ~2 TB NVMe. Few providers can fit it in one pod.
+#   To try the template cheaply first, use deploy-testnet.yaml.
+
+version: "2.0"
+
+services:
+  solana:
+    image: ubuntu:24.04
+    env:
+      - SOLANA_CLUSTER=mainnet-beta       # mainnet-beta | testnet | devnet
+      - AGAVE_VERSION=v4.5.0              # git tag from github.com/anza-xyz/agave/releases
+      - BUILD_JOBS=16                     # parallel compile jobs for the first-start build
+      - ACCOUNTS_INDEX_LIMIT=100GB        # RAM for the accounts index: minimal | 25GB | 50GB | 100GB | 200GB | unlimited
+      - LIMIT_BLOCKSTORE_SIZE=100000000   # shreds kept in the ledger (100M is the minimum allowed)
+      - MIN_SNAPSHOT_DOWNLOAD_SPEED=10485760 # bytes/s before trying another snapshot source
+      - PUBLIC_TVU_ADDRESS=               # host:port forwarded to 8002/udp (from lease URIs), see README
+      - EXTRA_ARGS=                       # any additional agave-validator flags
+    command:
+      - bash
+      - -c
+    args:
+      - |
+        set -euo pipefail
+        log() { echo "[solana-rpc] $*"; }
+        DATA=/data
+        BIN_DIR="$DATA/bin/$AGAVE_VERSION"
+        export DEBIAN_FRONTEND=noninteractive
+
+        # --- Pre-flight checks -------------------------------------------------
+        HARD_NOFILE=$(ulimit -Hn)
+        if [ "$HARD_NOFILE" != "unlimited" ] && [ "$HARD_NOFILE" -lt 1000000 ]; then
+          log "ERROR: this provider caps open files at $HARD_NOFILE; Agave needs 1000000."
+          log "Close this deployment and pick another provider."
+          sleep infinity
+        fi
+        log "CPU: $(grep -m1 "model name" /proc/cpuinfo | cut -d: -f2-), `nproc` threads visible"
+        grep -q -w avx2 /proc/cpuinfo || log "WARNING: CPU lacks AVX2; Agave will be slow or may not keep up"
+        grep -q -w sha_ni /proc/cpuinfo || log "WARNING: CPU lacks SHA extensions; PoH verification will be slow"
+
+        apt-get update -qq
+        apt-get install -y -qq --no-install-recommends \
+          ca-certificates curl jq libssl3t64 libudev1 zlib1g >/dev/null
+
+        # --- Build Agave from source (first start only) -------------------------
+        if [ ! -x "$BIN_DIR/agave-validator" ]; then
+          log "Building Agave $AGAVE_VERSION from source. First start only, takes 20-40 min."
+          apt-get install -y -qq --no-install-recommends \
+            build-essential git pkg-config libssl-dev libudev-dev zlib1g-dev \
+            llvm clang libclang-dev cmake make libprotobuf-dev protobuf-compiler >/dev/null
+          export RUSTUP_HOME="$DATA/build/rustup" CARGO_HOME="$DATA/build/cargo"
+          export PATH="$CARGO_HOME/bin:$PATH"
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain none
+          rm -rf "$DATA/build/agave"
+          git clone --quiet --depth 1 --branch "$AGAVE_VERSION" \
+            https://github.com/anza-xyz/agave.git "$DATA/build/agave"
+          cd "$DATA/build/agave"
+          TOOLCHAIN=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$TOOLCHAIN" --profile minimal --component rustfmt
+          cargo build --release --locked --workspace -j "$BUILD_JOBS" \
+            --bin agave-validator --bin solana-keygen
+          mkdir -p "$BIN_DIR"
+          cp target/release/agave-validator target/release/solana-keygen "$BIN_DIR/"
+          cd /
+          rm -rf "$DATA/build"
+          log "Build complete: $BIN_DIR"
+        fi
+        export PATH="$BIN_DIR:$PATH"
+        if ldd "$BIN_DIR/agave-validator" | grep -q "not found"; then
+          log "ERROR: missing shared libraries:"; ldd "$BIN_DIR/agave-validator" | grep "not found"
+          sleep infinity
+        fi
+        log "$(agave-validator --version)"
+
+        # --- Node identity (not a voting key, holds no funds) --------------------
+        mkdir -p "$DATA/ledger" "$DATA/accounts"
+        if [ ! -f "$DATA/identity.json" ]; then
+          solana-keygen new --no-bip39-passphrase --silent --outfile "$DATA/identity.json"
+        fi
+        log "Node identity: $(solana-keygen pubkey "$DATA/identity.json")"
+
+        # --- Cluster settings (docs.anza.xyz/clusters/available) -----------------
+        case "$SOLANA_CLUSTER" in
+          testnet)
+            ENTRYPOINTS="entrypoint.testnet.solana.com:8001 entrypoint2.testnet.solana.com:8001 entrypoint3.testnet.solana.com:8001"
+            GENESIS=4uhcVJyU9pJkvQyS88uRDiswHXSCkY3zQawwpjk2NsNY
+            KNOWN="5D1fNXzvv5NjV1ysLjirC4WY92RNsVH18vjmcszZd8on dDzy5SR3AXdYWVqbDEkVFdvSPCtS9ihF5kJkHCtXoFs Ft5fbkqNa76vnsjYNwjDZUXoTWpP7VYm3mtsaQckQADN eoKpUABi59aT4rR9HGS3LcMecfut9x7zJyodWWP43YQ 9QxCLckBiJc783jnMvXZubK4wH86Eqqvashtrwvcsgkv"
+            ;;
+          devnet)
+            ENTRYPOINTS="entrypoint.devnet.solana.com:8001 entrypoint2.devnet.solana.com:8001 entrypoint3.devnet.solana.com:8001 entrypoint4.devnet.solana.com:8001 entrypoint5.devnet.solana.com:8001"
+            GENESIS=EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG
+            KNOWN="dv1ZAGvdsz5hHLwWXsVnM94hWf1pjbKVau1QVkaMJ92 dv2eQHeP4RFrJZ6UeiZWoc3XTtmtZCUKxxCApCDcRNV dv4ACNkpYPcE3aKmYDqZm9G5EB3J4MRoeE7WNDRBVJB dv3qDFk1DTF36Z62bNvrCXe9sKATA6xvVy6A798xxAS"
+            ;;
+          mainnet-beta)
+            ENTRYPOINTS="entrypoint.mainnet-beta.solana.com:8001 entrypoint2.mainnet-beta.solana.com:8001 entrypoint3.mainnet-beta.solana.com:8001 entrypoint4.mainnet-beta.solana.com:8001 entrypoint5.mainnet-beta.solana.com:8001"
+            GENESIS=5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d
+            KNOWN="7Np41oeYqPefeNQEHSv1UDhYrehxin3NStELsSKCT4K2 GdnSyH3YtwcxFvQrVVJMm1JhTS4QVX7MFsX56uJLUfiZ DE1bawNcRJB9rVm3buyMVfr8mBEoyyu73NBovf2oXJsJ CakcnaRDHka2gXyfbEd2d3xsvkJkqsLw2akB3zsN1D2S"
+            ;;
+          *)
+            log "ERROR: SOLANA_CLUSTER must be testnet, devnet or mainnet-beta"
+            sleep infinity
+            ;;
+        esac
+        CLUSTER_ARGS=(--expected-genesis-hash "$GENESIS")
+        # Advertise the provider's forwarded UDP port for TVU so turbine shreds reach us
+        if [ -n "${PUBLIC_TVU_ADDRESS:-}" ]; then
+          CLUSTER_ARGS+=(--public-tvu-address "$PUBLIC_TVU_ADDRESS")
+          log "Advertising TVU at $PUBLIC_TVU_ADDRESS"
+        fi
+        for e in $ENTRYPOINTS; do CLUSTER_ARGS+=(--entrypoint "$e"); done
+        for k in $KNOWN; do CLUSTER_ARGS+=(--known-validator "$k"); done
+
+        # --- Run ---------------------------------------------------------------
+        # --no-port-check / --no-xdp / --no-os-network-*: needed inside an
+        # unprivileged container behind NAT. --private-rpc keeps the RPC port
+        # out of gossip so other nodes don't use it for snapshot downloads.
+        log "Starting non-voting RPC node on $SOLANA_CLUSTER"
+        # shellcheck disable=SC2086
+        exec agave-validator \
+          --identity "$DATA/identity.json" \
+          --ledger "$DATA/ledger" \
+          --accounts "$DATA/accounts" \
+          --log - \
+          --no-voting \
+          "${CLUSTER_ARGS[@]}" \
+          --gossip-port 8001 \
+          --dynamic-port-range 8002-8030 \
+          --rpc-port 8899 \
+          --rpc-bind-address 0.0.0.0 \
+          --private-rpc \
+          --full-rpc-api \
+          --no-port-check \
+          --no-xdp \
+          --no-os-network-limits-test \
+          --no-os-network-stats-reporting \
+          --accounts-index-limit "$ACCOUNTS_INDEX_LIMIT" \
+          --limit-blockstore-size "$LIMIT_BLOCKSTORE_SIZE" \
+          --wal-recovery-mode skip_any_corrupted_record \
+          --minimal-snapshot-download-speed "$MIN_SNAPSHOT_DOWNLOAD_SPEED" \
+          --maximum-snapshot-download-abort 20 \
+          --maximum-full-snapshots-to-retain 1 \
+          --maximum-incremental-snapshots-to-retain 2 \
+          ${EXTRA_ARGS:-}
+    expose:
+      # JSON-RPC over HTTP, served on the provider's ingress hostname (port 80)
+      - port: 8899
+        as: 80
+        to:
+          - global: true
+      # JSON-RPC over WebSocket, on a random external port (see lease URIs)
+      - port: 8900
+        as: 8900
+        to:
+          - global: true
+      # TVU (turbine shreds), UDP. Put the forwarded host:port in PUBLIC_TVU_ADDRESS
+      - port: 8002
+        as: 8002
+        proto: udp
+        to:
+          - global: true
+    params:
+      storage:
+        data:
+          mount: /data
+          readOnly: false
+
+profiles:
+  compute:
+    solana:
+      resources:
+        # Anza's RPC baseline: 16 cores / 32 threads, 256 GB RAM (512 GB with
+        # --account-index), PCIe Gen3+ NVMe. Mainnet AccountsDB is ~500 GB,
+        # a full snapshot ~120 GB, and the ledger is capped by LIMIT_BLOCKSTORE_SIZE.
+        cpu:
+          units: 32
+        memory:
+          size: 256Gi
+        storage:
+          - size: 20Gi
+          - name: data
+            size: 2Ti
+            attributes:
+              persistent: true
+              class: beta3   # NVMe
+  placement:
+    akash:
+      attributes:
+        host: akash
+      #signedBy:
+      #  anyOf:
+      #    - akash1365yvmc4s7awdyj3n2sav7xfx76adc6dnmlx63
+      pricing:
+        solana:
+          denom: uact
+          amount: 3000
+
+deployment:
+  solana:
+    akash:
+      profile: solana
+      count: 1
