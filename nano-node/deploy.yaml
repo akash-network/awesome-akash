@@ -1,0 +1,63 @@
+---
+# Akash SDL for a Nano (XNO) node, non-voting
+#
+# Image: nanocurrency/nano:V28.2, the official image built from
+# https://github.com/nanocurrency/nano-node (digest-pinned; never :latest).
+# The image's own defaults start `nano_node --daemon` with RPC enabled and
+# control-level RPC calls (wallet, send, stop, ...) DISABLED
+# (config-rpc.toml: enable_control = false).
+#
+# Resources follow the "non-voting node" minimum in the Nano docs
+# (https://docs.nano.org/running-a-node/overview/#hardware-recommendations):
+#   4 vCPU · 8 GiB RAM · 400 GiB persistent SSD
+#
+# Ports (container):
+#   7075  P2P / bootstrapping, TCP (global)
+#   7076  JSON-RPC (not published here; use the Shell tab, see README.md)
+#   7078  WebSocket (not published here)
+
+version: "2.0"
+
+services:
+  nano:
+    image: nanocurrency/nano:V28.2@sha256:ae5d9421f87c4620c2285479d95e5e79a2084878058934f7ed6a6b96b6add09e
+    # No command/args: the image default (`nano_node daemon -l`) runs the node
+    # as a daemon and logs to the console (visible in the Logs tab).
+    expose:
+      - port: 7075
+        as: 7075
+        to:
+          - global: true
+    params:
+      storage:
+        data:
+          # The node keeps its ledger and config in /root/Nano
+          mount: /root
+
+profiles:
+  compute:
+    nano:
+      resources:
+        cpu:
+          units: 4.0
+        memory:
+          size: 8Gi
+        storage:
+          - size: 1Gi
+          - name: data
+            size: 400Gi
+            attributes:
+              persistent: true
+              class: beta3
+  placement:
+    akash:
+      pricing:
+        nano:
+          denom: uact
+          amount: 10000
+
+deployment:
+  nano:
+    akash:
+      profile: nano
+      count: 1
