@@ -326,6 +326,7 @@ Awesome DeFi apps you can deploy on Akash
 - [Kadena](Kadena)
 - [Logos Blockchain Node](logos-blockchain-node)
 - [Metal Validator](metal-validator)
+- [Nano Node](nano-node)
 - [Near Node](near)
 - [POKT Network](pokt-network)
 - [Polkadot](polkadot)
