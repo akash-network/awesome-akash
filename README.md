@@ -195,6 +195,7 @@ To add a new template/resource:
 - [RedPajama-INCITE-7B-Instruct](redpajama-incite-7b-instruct)
 - [Semantra](semantra)
 - [Serge](serge-gpu)
+- [SCDO DiLoCo Worker](scdo-diloco-worker)
 - [Stable Diffusion](stable-diffusion-ui)
 - [Stable Diffusion Webui](stable-diffusion-webui)
 - [StableStudio](StableStudio)
