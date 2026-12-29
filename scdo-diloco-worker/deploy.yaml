@@ -48,7 +48,7 @@ services:
       - port: 8080
         as: 8080
         to:
-          - global: false
+          - global: true
 profiles:
   compute:
     scdo-diloco-worker:
