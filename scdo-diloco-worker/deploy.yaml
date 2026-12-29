@@ -1,0 +1,84 @@
+---
+version: "2.0"
+services:
+  scdo-diloco-worker:
+    image: pytorch/pytorch:2.11.0-cuda12.8-cudnn9-runtime@sha256:eee11b3b3872a8c838e35ef48f08b2d5def2080902c7f666831310ca1a0ef2be
+    command:
+      - bash
+      - "-lc"
+    args:
+      - |
+        set -eu
+        # Map the template placeholders onto the names diloco_worker.py reads.
+        if [ -z "${COORD_WORKER_TOKEN:-}" ] && [ -n "${WORKER_TOKEN:-}" ]; then
+          export COORD_WORKER_TOKEN="$WORKER_TOKEN"
+        fi
+        if [ -z "${WORKER_PAYOUT_ADDRESS:-}" ] && [ -n "${PAYOUT_ADDRESS:-}" ]; then
+          export WORKER_PAYOUT_ADDRESS="$PAYOUT_ADDRESS"
+        fi
+        if [ -z "${COORD_WORKER_TOKEN:-}" ]; then
+          echo "Set WORKER_TOKEN (worker token from the operator or SCDO Wallet) before starting." >&2
+          exit 1
+        fi
+        export COORD_URL="${COORD_URL:-https://scdo.com.au/autoresearch-pool}"
+        export WORKER_ID="${WORKER_ID:-diloco-worker}"
+        export WORKER_OPERATOR="${WORKER_OPERATOR:-$WORKER_ID}"
+        if ! command -v git >/dev/null 2>&1; then
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+          rm -rf /var/lib/apt/lists/*
+        fi
+        if [ ! -d /opt/scdo-autoresearch-pool/.git ]; then
+          git clone --depth 1 --branch v1.1.0 https://github.com/SCDO-MEL/scdo-autoresearch-pool.git /opt/scdo-autoresearch-pool
+        fi
+        cd /opt/scdo-autoresearch-pool
+        python -c "import torch; print('torch', torch.__version__, 'cuda', torch.cuda.is_available())"
+        set -- python worker/diloco_worker.py --coord-url "$COORD_URL" --watch --device auto
+        if [ -n "${WORKER_PAYOUT_ADDRESS:-}" ]; then
+          set -- "$@" --payout-address "$WORKER_PAYOUT_ADDRESS"
+        fi
+        exec "$@"
+    env:
+      - "NVIDIA_VISIBLE_DEVICES=all"
+      - "COORD_URL=https://scdo.com.au/autoresearch-pool"
+      - "WORKER_TOKEN="
+      - "WORKER_ID=akash-diloco-worker"
+      - "PAYOUT_ADDRESS="
+    expose:
+      - port: 8080
+        as: 8080
+        to:
+          - global: false
+profiles:
+  compute:
+    scdo-diloco-worker:
+      resources:
+        cpu:
+          units: 4
+        memory:
+          size: 16Gi
+        storage:
+          - size: 40Gi
+        gpu:
+          units: 1
+          attributes:
+            vendor:
+              nvidia:
+                - model: rtx3060ti
+                - model: rtx3070
+                - model: rtx3080
+                - model: rtx3090
+                - model: rtx4090
+                - model: a100
+                - model: h100
+  placement:
+    dcloud:
+      pricing:
+        scdo-diloco-worker:
+          denom: uact
+          amount: 100000
+deployment:
+  scdo-diloco-worker:
+    dcloud:
+      profile: scdo-diloco-worker
+      count: 1
