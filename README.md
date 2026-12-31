@@ -67,6 +67,7 @@ To add a new template/resource:
 - [Ubuntu SSH](ssh-ubuntu)
 
 ### AI - CPU
+- [SwarmSpeed x402 & MCP Gateway](swarmspeed-x402-gateway/README.md) — 37 deterministic pay-per-call MCP & HTTP x402 tools for AI agents
 
 - [Alpaca.cpp](alpaca-cpp)
 - [Agent Zero](agent-zero)
