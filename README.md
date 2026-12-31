@@ -505,3 +505,5 @@ Awesome DeFi apps you can deploy on Akash
 - [NextJS](nextjs)
 - [React](react)
 - [Ruby on Rails](ruby-on-rails)
+
+- [SwarmSpeed x402 & MCP Gateway](#swarmspeed-x402-gateway)

@@ -1,0 +1,7 @@
+{
+  "$schema": "../config.schema.json",
+  "ssh": false,
+  "logoUrl": "https://githubusercontent.com",
+  "categories": ["AI - CPU", "Tools"],
+  "tags": ["mcp", "x402", "ai-agents", "quant", "security"]
+}
